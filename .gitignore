@@ -1,0 +1,14 @@
+CertDeploy.xcodeproj/xcuserdata/
+CertDeploy.xcodeproj/project.xcworkspace/xcuserdata/
+/build/
+.DS_Store
+DerivedData/
+*.dmg
+*.xcresult
+
+# Exported secrets never belong in the repository
+*.p12
+*.pfx
+*.key
+*.mobileconfig
+*.cdbackup
