@@ -1,10 +1,16 @@
 # CertDeploy
 
-An unpolished macOS 15 application for <description>
+An unpolished macOS 15 application for configuring certificates needed by Apple devices for use with EAP-TLS on WAP2 or WPA3 "Enterprise" networks at home.
 
-<list>
+- Generate a certificate and a signed configuration profile for each device using a pfSense CA and FreeRADIUS server.
+- Create separate network presets so adding a new device only requires a name.
+- Warns when certificates are about to expire or when profiles are out-of-date, renewing or rebuilding them in one click.
+- View the contents of any .mobileconfig file see what's inside and check its signature.
+- Private keys are stored in your login keychain. Everything in CertDeploy can be backed up in one passphrase-protected file package.
+- Also supports devices that authenticate with EAP-PEAP and certificates exported from pfSense.
+- Includes documentation and guides for setting up pfSense, the FreeRADIUS package, profile installation, and some basic troubleshooting.
 
-<reason>
+I wanted to roll out EAP-TLS support with pfSense on my home network, but wanted a simpler way to manage all of it and keep everything straight. This might not be the best way or the right way of doing this, but it's certainly simple and it works.
 
 ![The main window of CertDeploy showing the setup checklist.](README_hero_image.png)
 

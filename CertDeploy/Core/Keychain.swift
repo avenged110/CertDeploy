@@ -90,8 +90,9 @@ nonisolated enum Keychain {
         let status = unsafe SecItemCopyMatching(query as CFDictionary, &out)
         if status == errSecItemNotFound { return [:] }
         guard status == errSecSuccess, let data = out as? Data else { throw AppError.keychain(status) }
-        // nil: the format isn't needed, so no pointer is written to.
-        guard let vault = try? unsafe PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Data] else {
+        // The decoder reads the same binary property list without PropertyListSerialization's
+        // format out-pointer, and fails just the same on anything that isn't name -> bytes.
+        guard let vault = try? PropertyListDecoder().decode([String: Data].self, from: data) else {
             throw AppError.rejected("The application's keychain item (\"CertDeploy: \(vaultAccount)\") is damaged. Delete it in Keychain Access, then restore your latest backup (Settings > Backup and Restore).")
         }
         return vault
