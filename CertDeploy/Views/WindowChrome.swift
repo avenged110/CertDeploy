@@ -30,6 +30,7 @@ enum Layout {
 /// Keeps the toolbar's sidebar button out of keyboard focus, so it doesn't show a focus ring
 /// after every toggle when keyboard navigation is on. Reached through its toolbar item, by
 /// SwiftUI's identifier for it; should that identifier change, the button keeps its focus ring.
+@MainActor
 final class SidebarToggleFocus: NSObject {
     private static let identifier = NSToolbarItem.Identifier("com.apple.SwiftUI.navigationSplitView.toggleSidebar")
     private static var shared: SidebarToggleFocus?
@@ -64,6 +65,7 @@ final class SidebarToggleFocus: NSObject {
 /// SwiftUI sets `.resizable` again whenever the content's size range changes — which showing or
 /// hiding the sidebar does — so the mask is watched and cleared each time it comes back.
 struct MainWindowConfigurator: NSViewRepresentable {
+    @MainActor
     final class Coordinator {
         var styleMaskObservation: NSKeyValueObservation?
         var toolbarObservation: (any NSObjectProtocol)?

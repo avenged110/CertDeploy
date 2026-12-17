@@ -17,7 +17,16 @@ struct DevicesView: View {
     /// The Device column's glyph frame: the widest device glyph (the laptop) at the table's font size.
     private static let deviceGlyphWidth: CGFloat = 22
 
+    /// The table's rows, in the order its headers set (the order added, until one is clicked).
+    private var rows: [DeviceRow] {
+        store.state.devices.map { d in
+            DeviceRow(device: d, network: store.preset(d.presetID)?.ssid ?? "—",
+                      profile: store.profileOutOfDate(d) ? .outOfDate : d.signed ? .signed : .unsigned)
+        }.sorted(using: nav.deviceSort)
+    }
+
     var body: some View {
+        @Bindable var nav = nav
         VStack(alignment: .leading, spacing: 0) {
             if store.state.devices.isEmpty {
                 ContentUnavailableView {
@@ -33,32 +42,35 @@ struct DevicesView: View {
                 // points from each as the window resizes. With no width set, a column's ideal is
                 // 100. Method, Expires, and Profile are 10% narrower than the defaults (measured in
                 // a 760-point table), and Device and Network share what that frees.
-                Table(store.state.devices, selection: $selection) {
-                    TableColumn("Device") { d in
+                // FixedColumns keeps the user from dragging them; a fixed width here would also
+                // stop them from following the table.
+                let warnAfter = Date().addingTimeInterval(Double(store.state.settings.warnDaysBeforeExpiry) * 86_400)
+                Table(rows, selection: $selection, sortOrder: $nav.deviceSort) {
+                    TableColumn("Device", value: \.device.name, comparator: .localizedStandard) { r in
                         Label {
-                            Text(d.name)
+                            Text(r.device.name)
                         } icon: {
                             // One width for every glyph (the laptop's is the widest), so names line up.
-                            Image(systemName: d.type.symbol).frame(width: Self.deviceGlyphWidth)
+                            Image(systemName: r.device.type.symbol).frame(width: Self.deviceGlyphWidth)
                         }
                     }.width(ideal: 120)
-                    TableColumn("Network") { d in Text(store.preset(d.presetID)?.ssid ?? "—") }.width(ideal: 120)
-                    TableColumn("Method") { d in Text(d.mode == .peap ? "PEAP" : d.mode == .importedP12 ? "EAP-TLS (pfSense .p12)" : "EAP-TLS") }
+                    TableColumn("Network", value: \.network, comparator: .localizedStandard) { r in Text(r.network) }.width(ideal: 120)
+                    TableColumn("Method", value: \.method) { r in Text(r.method) }
                         .width(ideal: 87)
-                    TableColumn("Expires") { d in
-                        if let e = d.certificateNotAfter {
-                            let soon = e < Date().addingTimeInterval(Double(store.state.settings.warnDaysBeforeExpiry) * 86_400)
-                            Text(e.formatted(date: .abbreviated, time: .omitted)).foregroundStyle(soon ? .orange : .primary)
+                    TableColumn("Expires", value: \.expires) { r in
+                        if let e = r.device.certificateNotAfter {
+                            Text(e.formatted(date: .abbreviated, time: .omitted)).foregroundStyle(e < warnAfter ? .orange : .primary)
                         } else { Text("—") }
                     }.width(ideal: 87)
-                    TableColumn("Profile") { d in
-                        if store.profileOutOfDate(d) {
-                            StatusLabel(.warn, "Rebuild needed", diameter: 14)
-                        } else {
-                            StatusLabel(d.signed ? .pass : .neutral, d.signed ? "Signed" : "Unsigned", diameter: 14)
+                    TableColumn("Profile", value: \.profile) { r in
+                        switch r.profile {
+                        case .outOfDate: StatusLabel(.warn, "Rebuild needed", diameter: 14)
+                        case .signed: StatusLabel(.pass, "Signed", diameter: 14)
+                        case .unsigned: StatusLabel(.neutral, "Unsigned", diameter: 14)
                         }
                     }.width(min: 105, ideal: 105)
                 }
+                .background(FixedColumns())
                 detail(selection.flatMap { id in store.state.devices.first { $0.id == id } })
                     .padding()
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -139,8 +151,8 @@ struct DevicesView: View {
             Divider()
             Text("Certificate Checks").font(.headline)
             if let d {
-                if let der = d.certificateDER, let cert = try? CertificateInfo(der: der) {
-                    ForEach(CertificateChecker.checkClient(cert, ca: store.caCertificate, expectedName: d.name)) { CheckRow(check: $0) }
+                if let checks = store.clientChecks(for: d) {
+                    ForEach(checks) { CheckRow(check: $0) }
                 } else if d.mode == .peap {
                     StatusLabel(.neutral, "This device signs in with a PEAP username and password, so it has no certificate to check.")
                 } else {
@@ -169,6 +181,76 @@ struct DevicesView: View {
     }
 }
 
+/// A device with what its table row shows, so every column can be sorted.
+struct DeviceRow: Identifiable {
+    /// In sorting order: the profiles that need attention first.
+    enum Profile: Int, Comparable {
+        case outOfDate, signed, unsigned
+        static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    let device: DeviceRecord
+    let network: String
+    let profile: Profile
+    var id: DeviceRecord.ID { device.id }
+    var method: String {
+        switch device.mode {
+        case .peap: "PEAP"
+        case .importedP12: "EAP-TLS (pfSense .p12)"
+        case .appIssued: "EAP-TLS"
+        }
+    }
+    /// Devices without a certificate sort after every date.
+    var expires: Date { device.certificateNotAfter ?? .distantFuture }
+}
+
+/// Keeps the user from resizing the columns of the table it's the background of. The columns
+/// still share out the table's width as it changes, and their headers still sort: SwiftUI has no
+/// setting for this that doesn't also fix the widths. It also allows resizing again when the
+/// table updates (after a sort, say), so that's watched and turned off each time.
+private struct FixedColumns: NSViewRepresentable {
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) { view.apply() }
+
+    final class Probe: NSView {
+        private var observation: NSKeyValueObservation?
+        private weak var table: NSTableView?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // The table joins the window in the same pass as its background; by the next turn
+            // of the run loop it's there.
+            Task { [weak self] in self?.apply() }
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        func apply() {
+            // The nearest table above this view is the one it's behind.
+            var ancestor = unsafe superview
+            while let view = ancestor {
+                if let found = Self.table(in: view) { if found !== table { fix(found) }; return }
+                ancestor = unsafe view.superview
+            }
+        }
+
+        private func fix(_ table: NSTableView) {
+            self.table = table
+            observation = table.observe(\.allowsColumnResizing, options: .initial) { table, _ in
+                MainActor.assumeIsolated {
+                    if table.allowsColumnResizing { table.allowsColumnResizing = false }
+                }
+            }
+        }
+
+        private static func table(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            for subview in view.subviews { if let table = table(in: subview) { return table } }
+            return nil
+        }
+    }
+}
+
 struct AddDeviceSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -182,40 +264,40 @@ struct AddDeviceSheet: View {
             // The Settings tab's table: rows on a card, help buttons beside the labels. (Every way to
             // open this sheet needs the setup to be complete; see AppStore.addDeviceBlocker.)
             VStack(alignment: .leading, spacing: 6) {
-                GroupedTable {
-                    TableRow("Device name",
+                SettingsTable {
+                    HelpRow("Device name",
                              help: HelpText(what: "A short, unique name, used for the certificate's name (CN), the profile, and its file. It appears in the FreeRADIUS log, so pick something you'll recognize. For PEAP, it's also the suggested username.",
                                             whenToChange: "Once a profile has been created, the device name cannot be changed. To rename a device, delete it and add it again.")) {
                         field(TextField("", text: $new.name, prompt: Text("homepod1")))
                     }
-                    TableRow("Device type", note: "Tailors the installation instructions.") {
+                    SettingsRow("Device type", description: "Tailors the installation instructions.") {
                         Picker("Device type", selection: $new.type) {
                             ForEach(DeviceType.allCases) { Text($0.label).tag($0) }
                         }.labelsHidden().fixedSize()
                     }
-                    TableRow("Network preset") {
+                    SettingsRow("Network preset") {
                         Picker("Network preset", selection: $new.presetID) {
-                            Text("Choose…").tag(UUID?.none)
+                            Text("Select…").tag(UUID?.none)
                             ForEach(store.state.presets) { Text("\($0.name) (\($0.ssid))").tag(UUID?.some($0.id)) }
                         }.labelsHidden().fixedSize()
                     }
                     if preset?.mode == .peap {
-                        TableRow("PEAP username", note: "Leave empty to use the device name.") {
+                        SettingsRow("PEAP username", description: "Leave empty to use the device name.") {
                             field(TextField("", text: $new.peapUserName, prompt: Text(new.name.isEmpty ? "Device name" : new.name)))
                         }
-                        TableRow("PEAP password") { field(SecureField("", text: $new.peapPassword)) }
+                        SettingsRow("PEAP password") { field(SecureField("", text: $new.peapPassword)) }
                         ForEach(ProfileBuilder.passwordWarnings(new.peapPassword), id: \.self) {
                             StatusLabel(.warn, $0).font(.callout)
                         }
                     } else {
-                        TableRow("Certificate") {
+                        SettingsRow("Certificate") {
                             Picker("Certificate", selection: $useImportedP12) {
                                 Text("Issue a new one (recommended)").tag(false)
                                 Text("Use a .p12 from pfSense").tag(true)
                             }.labelsHidden().fixedSize()
                         }
                         if useImportedP12 {
-                            TableRow(".p12 file", note: p12Name ?? "No file chosen") {
+                            SettingsRow(".p12 file", description: p12Name ?? "No file chosen") {
                                 Button("Choose…") {
                                     Task {
                                         guard let url = await chooseFile(["p12", "pfx"], title: "Choose the Device's .p12") else { return }
@@ -225,7 +307,7 @@ struct AddDeviceSheet: View {
                                     }
                                 }
                             }
-                            TableRow(".p12 password", note: "The password you chose when exporting it.") {
+                            SettingsRow(".p12 password", description: "The password you chose when exporting it.") {
                                 field(SecureField("", text: $new.importP12Password))
                             }
                         }

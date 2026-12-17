@@ -69,7 +69,7 @@ struct GuideView: View {
         case .revoke: ForEach(Self.revoke) { GuideCard(section: $0) }
         case .trouble: ForEach(Self.trouble) { GuideCard(section: $0) }
         case .glossary:
-            GroupedTable {
+            SettingsTable {
                 ForEach(Self.glossary, id: \.0) { term, meaning in
                     HStack(alignment: .firstTextBaseline, spacing: 16) {
                         Text(term).bold().frame(width: 170, alignment: .leading)
@@ -377,8 +377,8 @@ private struct ConfirmCard: View {
 
     var body: some View {
         @Bindable var store = store
-        GroupedTable {
-            TableToggle("I've done the pfSense steps above", note: "Checks off the last item on the \"Home\" tab's checklist.",
+        SettingsTable {
+            SettingsDescribedToggle("I've done the pfSense steps above", description: "Checks off the last item on the \"Home\" tab's checklist.",
                         isOn: $store.state.pfSenseStepsConfirmed)
         }
         .onChange(of: store.state.pfSenseStepsConfirmed) { store.save() }

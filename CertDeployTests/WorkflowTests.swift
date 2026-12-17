@@ -260,7 +260,7 @@ final class AuditRegressionTests: XCTestCase {
         var out: CFTypeRef?
         XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &out), errSecSuccess)
         XCTAssertEqual((out as? [[String: Any]])?.count, 1)
-        Keychain.delete(Keychain.Account.caPrivateKey, Keychain.Account.signingP12, Keychain.Account.signingP12Password)
+        try Keychain.delete(Keychain.Account.caPrivateKey, Keychain.Account.signingP12, Keychain.Account.signingP12Password)
         XCTAssertEqual(SecItemCopyMatching(query as CFDictionary, &out), errSecItemNotFound)
     }
 
@@ -314,7 +314,113 @@ final class AuditRegressionTests: XCTestCase {
         try p.run(); p.waitUntilExit()
         let pem = try String(contentsOf: enc, encoding: .utf8)
         XCTAssertThrowsError(try KeyTools.importPrivateKey(pem: pem))
-        do { _ = try KeyTools.importPrivateKey(pem: pem, passphrase: "hunter22") }
-        catch { XCTAssertTrue(error.friendlyMessage.contains("openssl pkey") || error is AppError, "\(error)") }
+        // Whether macOS can't read it or the passphrase is wrong, the message says what to do.
+        for passphrase in ["hunter22", "wrong"] {
+            do { _ = try KeyTools.importPrivateKey(pem: pem, passphrase: passphrase) }
+            catch { XCTAssertTrue(error.friendlyMessage.contains("openssl pkey"), "\(error)") }
+        }
+    }
+
+    // MARK: Failures that used to be hidden
+
+    private func makeDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func makeCA(_ name: String, key: SecKey, from: Date = Date().addingTimeInterval(-300), days: Int = 3650) throws -> CertificateInfo {
+        try X509Builder.issue(subject: .init(commonName: name), publicKey: try KeyTools.publicKey(of: key),
+                              purpose: .certificateAuthority, validFrom: from, validDays: days, hash: .sha256, issuer: nil, issuerKey: key)
+    }
+
+    /// A failed save is what the user sees, not the action's success message over it.
+    func testFailedSaveIsNotReportedAsSuccess() throws {
+        let dir = try makeDir()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let ca = try makeCA("CA", key: try KeyTools.generate(.ecP256))
+        let store = AppStore(stateURL: dir.appendingPathComponent("state.json")); Self.keepAlive.append(store)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        store.importServerCertificate(pem: ca.pem)
+        XCTAssertEqual(store.lastResult?.isError, true)
+        XCTAssertEqual(store.lastResult?.subject, .savedData)
+    }
+
+    /// A CA renewed with its own key still vouches for what it signed; another CA doesn't.
+    func testRenewedCAKeepsTheSigningCertificate() async throws {
+        Keychain.service = "app.CertDeploy.tests"
+        defer { _ = try? Keychain.update { $0 = [:] }; Keychain.service = "app.CertDeploy" }
+        let dir = try makeDir(); defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AppStore(stateURL: dir.appendingPathComponent("state.json")); Self.keepAlive.append(store)
+        let key = try KeyTools.generate(.rsa2048), keyPEM = try KeyTools.privateKeyPEM(key)
+        await store.importCA(certPEM: try makeCA("Home CA", key: key, days: 400).pem, keyPEM: keyPEM, passphrase: "")
+        await store.createSigningIdentity()
+        let signing = try XCTUnwrap(store.signingCertificate)
+        let renewed = try makeCA("Home CA", key: key)
+        await store.importCA(certPEM: renewed.pem, keyPEM: keyPEM, passphrase: "")
+        XCTAssertEqual(store.lastResult?.isError, false)
+        XCTAssertEqual(store.caCertificate?.der, renewed.der)
+        XCTAssertEqual(store.signingCertificate?.der, signing.der)
+        XCTAssertNotNil(try Keychain.data(Keychain.Account.signingP12))
+        XCTAssertTrue(PKI.verifyChain(signing, ca: renewed).0)
+        let other = try KeyTools.generate(.rsa2048)
+        await store.importCA(certPEM: try makeCA("Home CA", key: other).pem, keyPEM: try KeyTools.privateKeyPEM(other), passphrase: "")
+        XCTAssertNil(store.signingCertificate)
+        XCTAssertNil(try Keychain.data(Keychain.Account.signingP12))
+    }
+
+    func testBackupNamesTheSecretsItLacks() {
+        var state = AppState(); state.caCertificateDER = Data([1]); state.signingCertificateDER = Data([2])
+        let tls = DeviceRecord(name: "tv", type: .appleTV, presetID: UUID(), mode: .appIssued, identifier: "x.tv")
+        let peap = DeviceRecord(name: "old", type: .mac, presetID: UUID(), mode: .peap, identifier: "x.old")
+        state.devices = [tls, peap]
+        XCTAssertEqual(Backup.missingSecrets(in: .init(state: state, secrets: [:])).count, 4)
+        var secrets = Dictionary(uniqueKeysWithValues: [Keychain.Account.caPrivateKey, Keychain.Account.signingP12, Keychain.Account.signingP12Password,
+                                                        Keychain.Account.deviceP12(tls.id), Keychain.Account.deviceP12Password(tls.id),
+                                                        Keychain.Account.peapPassword(peap.id)].map { ($0, Data([0])) })
+        XCTAssertEqual(Backup.missingSecrets(in: .init(state: state, secrets: secrets)), [])
+        secrets[Keychain.Account.caPrivateKey] = nil
+        XCTAssertEqual(Backup.missingSecrets(in: .init(state: state, secrets: secrets)), ["the CA's private key"])
+        XCTAssertEqual(Backup.missingSecrets(in: .init(state: AppState(), secrets: [:])), [])
+    }
+
+    /// An expired signing certificate your CA issued isn't reported as another CA's.
+    func testExpiredSignerFromYourCASaysSo() throws {
+        let key = try KeyTools.generate(.rsa2048), start = Date().addingTimeInterval(-400 * 86_400)
+        let ca = try makeCA("CA", key: key, from: start), otherCA = try makeCA("Other", key: try KeyTools.generate(.rsa2048))
+        let leafKey = try KeyTools.generate(.rsa2048)
+        let leaf = try X509Builder.issue(subject: .init(commonName: "Signer"), publicKey: try KeyTools.publicKey(of: leafKey), purpose: .profileSigning,
+                                         validFrom: start, validDays: 30, hash: .sha256, issuer: ca, issuerKey: key)
+        let p12 = try PKCS12.build(privateKey: leafKey, certificate: leaf, friendlyName: "Signer", password: "pw")
+        let signed = try ProfileSigner.sign(Data("<plist/>".utf8), identity: try PKCS12.open(p12, password: "pw").identity, supportingCertificates: [])
+        func why(_ anchor: CertificateInfo) -> String {
+            if case .validUntrusted(let why) = ProfileInspector.inspect(signed, anchor: anchor.secCertificate).signature { return why }
+            return ""
+        }
+        XCTAssertTrue(why(ca).contains("outside its valid dates"), why(ca))
+        XCTAssertTrue(why(otherCA).contains("wasn't made by a certificate from your CA"), why(otherCA))
+        // Your CA expired, its signer still valid.
+        let oldCA = try makeCA("Old CA", key: key, from: start, days: 30)
+        // Issued under the same CA renewed (same name and key), since a certificate never outlasts its issuer here.
+        let lasting = try X509Builder.issue(subject: .init(commonName: "Signer"), publicKey: try KeyTools.publicKey(of: leafKey), purpose: .profileSigning,
+                                            validFrom: start, validDays: 800, hash: .sha256, issuer: try makeCA("Old CA", key: key, from: start), issuerKey: key)
+        XCTAssertTrue(lasting.isCurrent())
+        let p12b = try PKCS12.build(privateKey: leafKey, certificate: lasting, friendlyName: "Signer", password: "pw")
+        let signedB = try ProfileSigner.sign(Data("<plist/>".utf8), identity: try PKCS12.open(p12b, password: "pw").identity, supportingCertificates: [])
+        if case .validUntrusted(let w) = ProfileInspector.inspect(signedB, anchor: oldCA.secCertificate).signature {
+            XCTAssertTrue(w.contains("your CA's own certificate"), w)
+        } else { XCTFail("expected validUntrusted") }
+    }
+
+    func testSubjectEmailOutsideASCIIStaysReadable() throws {
+        let key = try KeyTools.generate(.ecP256)
+        let cert = try X509Builder.issue(subject: .init(commonName: "x", email: "jos\u{E9}@home.arpa"), publicKey: try KeyTools.publicKey(of: key),
+                                         purpose: .wifiClient, validDays: 10, hash: .sha256, issuer: nil, issuerKey: key)
+        XCTAssertNotNil(cert.secCertificate)
+        let raw = cert.subjectRaw, utf8 = DER.utf8String("jos\u{E9}@home.arpa")
+        XCTAssertTrue(raw.indices.contains { raw[$0...].starts(with: utf8) })
     }
 }

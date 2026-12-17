@@ -24,36 +24,35 @@ struct CertificatesView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         // Don't keep pasted key text around after leaving the screen.
-        .onDisappear { caKeyPEM = ""; caPassphrase = "" }
+        .onDisappear { clearCAFields() }
     }
 
     // MARK: CA
 
+    private func clearCAFields() { caCertPEM = ""; caKeyPEM = ""; caPassphrase = "" }
+
     @ViewBuilder private var caSection: some View {
-        CardSection(title: "1. Your Certificate Authority (CA)", help: "The CA is the trusted \"stamp\" that signs every certificate on your network. Devices trust the Wi-Fi server because your CA signed it, and FreeRADIUS trusts devices for the same reason. The private key is stored only in your login keychain.") {
+        TableSection("1. Your Certificate Authority (CA)", footer: "The CA is the trusted \"stamp\" that signs every certificate on your network. Devices trust the Wi-Fi server because your CA signed it, and FreeRADIUS trusts devices for the same reason. The private key is stored only in your login keychain.") {
             if let ca = store.caCertificate, !confirmReplaceCA {
                 summary(ca)
-                HStack {
-                    Spacer()
-                    Button("Replace CA…") { confirmReplaceCA = true }
-                }
+                SettingsControlStrip { Button("Replace CA…") { confirmReplaceCA = true } }
             } else {
                 Text("In pfSense, go to **System > Certificates > Authorities**. On your CA's row, click the certificate icon (exports the CA certificate) and the key icon (exports its private key). Then paste both below or choose the downloaded files.")
                     .fixedSize(horizontal: false, vertical: true)
                 pemField("CA certificate", text: $caCertPEM, placeholder: "-----BEGIN CERTIFICATE-----", ext: ["crt", "pem", "cer"])
                 pemField("CA private key", text: $caKeyPEM, placeholder: "-----BEGIN PRIVATE KEY-----", ext: ["key", "pem"])
-                TableRow("Key passphrase", note: "Only needed if the key file is encrypted (its text says ENCRYPTED). pfSense exports keys without a passphrase, so leave it empty.") {
+                SettingsRow("Key passphrase", description: "Only needed if the key file is encrypted (its text says ENCRYPTED). pfSense exports keys without a passphrase, so leave it empty.") {
                     SecureField("", text: $caPassphrase, prompt: Text("None"))
                         .labelsHidden().textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 200)
                 }
                 HStack {
-                    if confirmReplaceCA { Button("Cancel") { confirmReplaceCA = false } }
+                    if confirmReplaceCA { Button("Cancel") { clearCAFields(); confirmReplaceCA = false } }
                     Spacer()
                     Button("Import CA") {
                         Task {
                             await store.importCA(certPEM: caCertPEM, keyPEM: caKeyPEM, passphrase: caPassphrase)
                             if store.caCertificate != nil, store.lastResult?.isError == false {
-                                caKeyPEM = ""; caPassphrase = ""; caCertPEM = ""; confirmReplaceCA = false
+                                clearCAFields(); confirmReplaceCA = false
                             }
                         }
                     }
@@ -67,14 +66,11 @@ struct CertificatesView: View {
     // MARK: Server
 
     @ViewBuilder private var serverSection: some View {
-        CardSection(title: "2. FreeRADIUS Server Certificate", help: "Before a device sends anything, it checks the server's certificate. If anything below is red, devices will refuse to connect or ask you to trust the server — which a HomePod can't do.") {
+        TableSection("2. FreeRADIUS Server Certificate", footer: "Before a device sends anything, it checks the server's certificate. If anything below is red, devices will refuse to connect or ask you to trust the server — which a HomePod can't do.") {
             if let server = store.serverCertificate, !replacingServer {
                 summary(server)
                 ForEach(store.serverChecks) { CheckRow(check: $0) }
-                HStack {
-                    Spacer()
-                    Button("Replace Certificate…") { replacingServer = true }
-                }
+                SettingsControlStrip { Button("Replace Certificate…") { replacingServer = true } }
             } else {
                 Text("In pfSense, go to **System > Certificates > Certificates** and click the certificate icon (export) on the certificate chosen as **SSL Server Certificate** in **Services > FreeRADIUS > EAP**. Only the certificate is needed, never its key.")
                     .fixedSize(horizontal: false, vertical: true)
@@ -96,10 +92,9 @@ struct CertificatesView: View {
     // MARK: Signing
 
     @ViewBuilder private var signingSection: some View {
-        CardSection(title: "3. Profile-Signing Certificate", help: "A tamper seal for the profile files this application makes. It has nothing to do with Wi-Fi sign-in, and it isn't a web server certificate: It's a small certificate from your CA marked for code signing. pfSense can't make certificates with that usage, so click Create Signing Certificate and the application has your CA issue one and keeps it in your login keychain. Import .p12 is only for a code-signing certificate made with another tool. Devices that already trust your CA show signed profiles as \"Verified\".") {
+        TableSection("3. Profile-Signing Certificate", footer: "A tamper seal for the profile files this application makes. It has nothing to do with Wi-Fi sign-in, and it isn't a web server certificate: It's a small certificate from your CA marked for code signing. pfSense can't make certificates with that usage, so click Create Signing Certificate and the application has your CA issue one and keeps it in your login keychain. Import .p12 is only for a code-signing certificate made with another tool. Devices that already trust your CA show signed profiles as \"Verified\".") {
             if let s = store.signingCertificate { summary(s) }
-            HStack {
-                Spacer()
+            SettingsControlStrip {
                 Button("Import .p12…") {
                     Task {
                         guard let url = await chooseFile(["p12", "pfx"], title: "Choose the Signing Certificate's .p12") else { return }
@@ -159,20 +154,6 @@ struct CertificatesView: View {
                 .overlay(alignment: .topLeading) {
                     if text.wrappedValue.isEmpty { Text(placeholder).font(.caption.monospaced()).foregroundStyle(.tertiary).padding(4).allowsHitTesting(false) }
                 }
-        }
-    }
-}
-
-/// A titled card on the Certificates page: the title with its help button, then a grouped table.
-private struct CardSection<Content: View>: View {
-    let title: String
-    let help: String
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack { Text(title).font(.headline); HelpButton(what: help) }
-            GroupedTable { content }
         }
     }
 }

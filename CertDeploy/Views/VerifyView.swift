@@ -12,14 +12,19 @@ struct VerifyView: View {
     @State private var inspection: ProfileInspection?
     @State private var fileName: String?
     @State private var targeted = false
+    /// The file being checked. Opening another cancels it, so a slower, earlier file can't
+    /// replace the results of a later one.
+    @State private var check: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Open any .mobileconfig file to see exactly what's inside (like `security cms -D`), check its signature, and find common mistakes. Drop a file here or select one.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                Button("Select Profile…") { pick() }
+            SettingsTable {
+                HStack(spacing: SettingsMetrics.tableControlSpacing) {
+                    Text("Open any .mobileconfig file to see exactly what's inside (like `security cms -D`), check its signature, and find common mistakes. Drop a file here or select one.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: SettingsMetrics.tableControlSpacing)
+                    Button("Select Profile…") { pick() }.settingsTrailingControl()
+                }
             }
             if let r = inspection {
                 GroupBox {
@@ -79,11 +84,13 @@ struct VerifyView: View {
         }
         let name = url.lastPathComponent
         let anchor = store.caCertificate?.der
-        Task {
+        check?.cancel()
+        check = Task {
             // Signature and trust checks run off the main thread.
             let result = await Task.detached {
                 ProfileInspector.inspect(data, anchor: anchor.flatMap { SecCertificateCreateWithData(nil, $0 as CFData) })
             }.value
+            guard !Task.isCancelled else { return }
             // Set together, so the previous file's results never show under this file's name.
             fileName = name
             inspection = result

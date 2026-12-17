@@ -147,12 +147,12 @@ struct ResultPanel: View {
                 StatusLabel(result.isError ? .fail : result.hasWarnings ? .warn : .pass, result.headline, diameter: 18)
                     .font(.headline)
                 if !result.happened.isEmpty {
-                    TableSection(result.isError ? "What Went Wrong" : "What Just Happened", footer: result.happenedFooter) {
+                    SettingsSection(result.isError ? "What Went Wrong" : "What Just Happened", footer: result.happenedFooter) {
                         Text(result.happened).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 if !result.next.isEmpty {
-                    TableSection("What to Do Next") {
+                    SettingsSection("What to Do Next") {
                         ForEach(Array(result.next.enumerated()), id: \.offset) { i, step in
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 // Numbered only when there's more than one step.
@@ -347,6 +347,7 @@ struct ModelEnvironment: ViewModifier {
         content
             .environment(store)
             .environment(nav)
+            .settingsTableStyle(.card)
             // Each hosted page is a SwiftUI tree of its own, so PageSwitcher's transaction
             // doesn't reach it. Without this, the page animates its own re-layout while
             // AppKit resizes the detail column for the sidebar.

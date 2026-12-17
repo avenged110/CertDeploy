@@ -172,6 +172,7 @@ nonisolated enum KeyTools {
     /// Encrypted PEM: decrypt with the Security framework, then copy into an extractable in-memory key.
     private static func importEncrypted(pem: String, passphrase: String?) throws -> SecKey {
         guard let passphrase, !passphrase.isEmpty else { throw AppError.keyNeedsPassphrase }
+        let unreadable = AppError.rejected("This encrypted key can't be read here: The passphrase is wrong, or macOS doesn't support the key's encryption. If the passphrase is right, remove it in Terminal with: openssl pkey -in ca.key -out ca-plain.key — then import ca-plain.key and delete both files afterward.")
         var format = SecExternalFormat.formatUnknown
         var type = SecExternalItemType.itemTypePrivateKey
         // The only API that decrypts a PEM key takes its passphrase as an unretained reference in
@@ -186,11 +187,13 @@ nonisolated enum KeyTools {
             unsafe SecItemImport(Data(pem.utf8) as CFData, nil, &format, &type, [], &params, nil, &items)
         }
         guard status == errSecSuccess, let first = (items as? [AnyObject])?.first, CFGetTypeID(first) == SecKeyGetTypeID() else {
-            throw status == errSecPassphraseRequired || status == errSecAuthFailed ? AppError.keyNeedsPassphrase : AppError.badKey
+            // macOS gives the same error for a wrong passphrase as for encryption it can't read,
+            // which includes what OpenSSL uses by default.
+            throw status == errSecPassphraseRequired || status == errSecAuthFailed ? AppError.keyNeedsPassphrase : unreadable
         }
         let key = first as! SecKey
         guard SecKeyCopyExternalRepresentation(key, nil) != nil else {
-            throw AppError.rejected("This encrypted key can't be read here. In Terminal, remove the passphrase with: openssl pkey -in ca.key -out ca-plain.key — then import ca-plain.key and delete both files afterward.")
+            throw unreadable
         }
         return key
     }

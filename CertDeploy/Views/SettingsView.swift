@@ -12,60 +12,60 @@ struct SettingsView: View {
         let s = $store.state.settings
         PageScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                TableSection("Profile") {
-                    TableRow("Identifier prefix", note: "The device name will be appended.",
+                SettingsSection("Profile") {
+                    HelpRow("Identifier prefix", description: "The device name will be appended.",
                              help: HelpText(what: "Each profile's unique ID starts with this. A device that installs a profile with the same ID replaces the old one, which is how renewing works.",
                                             whenToChange: "Rarely. After a change, new profiles install alongside the old ones instead of replacing them, so remove the old ones by hand.")) {
                         field(s.identifierPrefix, placeholder: AppSettings.standard.identifierPrefix)
                     }
-                    TableRow("Organization", note: "Shown on the device as who the profile is from.") {
+                    SettingsRow("Organization", description: "Shown on the device as who the profile is from.") {
                         field(s.organization, placeholder: AppSettings.standard.organization)
                     }
-                    TableRow("On-device installation description") {
+                    SettingsRow("On-device installation description") {
                         field(s.profileDescription, placeholder: AppSettings.standard.profileDescription)
                     }
-                    TableRow("Consent message", note: "Optional text the device shows before it installs the profile.") {
+                    SettingsRow("Consent message", description: "Optional text the device shows before it installs the profile.") {
                         field(s.consentMessage, placeholder: "None")
                     }
-                    TableToggle("Sign profiles", note: "Adds a tamper seal. Devices that already trust your CA show signed profiles as \"Verified.\"", isOn: s.signProfiles)
+                    SettingsDescribedToggle("Sign profiles", description: "Adds a tamper seal. Devices that already trust your CA show signed profiles as \"Verified.\"", isOn: s.signProfiles)
                 }
 
-                TableSection("Device Certificates", footer: "Organization, unit, and email are optional and are added to the name of each new certificate. None of these settings change certificates which have already been issued.") {
-                    TableRow("Key type") {
+                SettingsSection("Device Certificates", footer: "Organization, unit, and email are optional and are added to the name of each new certificate. None of these settings change certificates which have already been issued.") {
+                    SettingsRow("Key type") {
                         Picker("Key type", selection: s.keyType) { ForEach(KeyType.allCases) { Text($0.label).tag($0) } }
                             .labelsHidden().fixedSize()
                     }
-                    TableRow("Signature hash") {
+                    SettingsRow("Signature hash") {
                         Picker("Signature hash", selection: s.signatureHash) { ForEach(SignatureHash.allCases) { Text($0.label).tag($0) } }
                             .labelsHidden().fixedSize()
                     }
-                    TableRow("Lifetime", note: "Do not exceed the CA's own lifetime.") {
+                    SettingsRow("Lifetime", description: "Do not exceed the CA's own lifetime.") {
                         StandardStepper(value: s.clientValidityYears, in: 1...20, unit: .years)
                     }
-                    TableRow("Organization (O)") { field(s.subjectOrganization, placeholder: "None") }
-                    TableRow("Organizational unit (OU)") { field(s.subjectOrganizationalUnit, placeholder: "None") }
-                    TableRow("Email") { field(s.subjectEmail, placeholder: "None") }
+                    SettingsRow("Organization (O)") { field(s.subjectOrganization, placeholder: "None") }
+                    SettingsRow("Organizational unit (OU)") { field(s.subjectOrganizationalUnit, placeholder: "None") }
+                    SettingsRow("Email") { field(s.subjectEmail, placeholder: "None") }
                 }
 
-                TableSection("Signing and Expiry") {
-                    TableRow("Signing certificate lifetime", note: "Used the next time you create or renew it.") {
+                SettingsSection("Signing and Expiry") {
+                    SettingsRow("Signing certificate lifetime", description: "Used the next time you create or renew it.") {
                         StandardStepper(value: s.signingValidityYears, in: 1...30, unit: .years)
                     }
-                    TableRow("Expiry warning", note: "How early the \"Home\" tab warns about expiring certificates.") {
+                    SettingsRow("Expiry warning", description: "How early the \"Home\" tab warns about expiring certificates.") {
                         StandardStepper(value: s.warnDaysBeforeExpiry, in: 7...365, step: 7, unit: .days)
                     }
                 }
 
-                TableSection("Output") {
+                SettingsSection("Output") {
                     SaveFolderRow(path: s.outputFolderPath)
-                    TableRow("File name pattern", note: "Choose from {device}, {ssid}, {type}, and {date}. The device name is appended no matter what to avoid collisions, but you can choose where it's placed.") {
+                    SettingsRow("File name pattern", description: "Choose from {device}, {ssid}, {type}, and {date}. The device name is appended no matter what to avoid collisions, but you can choose where it's placed.") {
                         field(s.fileNamePattern, placeholder: AppSettings.standard.fileNamePattern)
                     }
-                    TableToggle("Also save the .p12", note: "Saves the device certificate as a separate file next to the profile. Its password is found on the \"Devices\" tab.", isOn: s.saveP12Copy)
+                    SettingsDescribedToggle("Also save the .p12", description: "Saves the device certificate as a separate file next to the profile. Its password is found on the \"Devices\" tab.", isOn: s.saveP12Copy)
                 }
 
-                TableSection("Backup and Restore", footer: "The backup contains your CA's private key, so anyone with the file and its passphrase can issue certificates for your network. Keep both safe, and export again after every change.") {
-                    TableRow("Settings, devices, keys, and certificates", note: "One file locked with a passphrase, for moving to a new Mac or recovering after a reinstall.") {
+                SettingsSection("Backup and Restore", footer: "The backup contains your CA's private key, so anyone with the file and its passphrase can issue certificates for your network. Keep both safe, and export again after every change.") {
+                    SettingsRow("Settings, devices, keys, and certificates", description: "One file locked with a passphrase, for moving to a new Mac or recovering after a reinstall.") {
                         HStack {
                             Button("Restore…") { restore() }
                             Button("Export…") { export() }
@@ -129,8 +129,8 @@ struct SettingsView: View {
 
 // MARK: - Save folder
 
-/// Where profiles are saved, after nvNotes' folder chooser: the path bar on the label's line,
-/// a note under it, then the buttons.
+/// Where profiles are saved: the label, the path bar and the buttons on one line, and the notes
+/// under it.
 private struct SaveFolderRow: View {
     @Binding var path: String
     @State private var choosing = false
@@ -139,32 +139,34 @@ private struct SaveFolderRow: View {
     private var isDefault: Bool { folder.standardizedFileURL.path == URL(fileURLWithPath: AppSettings.standard.outputFolderPath).standardizedFileURL.path }
 
     var body: some View {
-        let syncs = Self.syncsToICloud(folder)
+        // Looked up once per update; both questions are about the same folder.
+        let existing = Self.nearestExisting(folder)
+        let reachable = Self.isWritable(existing)
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Text("Save profiles in:").fixedSize(horizontal: true, vertical: false)
+            HStack(spacing: SettingsMetrics.tableControlSpacing) {
+                Text("Save profiles in:").fixedSize()
                 // The table row's own fill is the bar's default; the window's sets the bar apart from it.
-                PathBarView(url: folder, isUnavailable: !Self.isReachable(folder),
-                            fill: .contrasting)
+                PathBarView(url: folder, isUnavailable: !reachable, fill: .contrasting)
+                HStack(spacing: SettingsMetrics.tableButtonSpacing) {
+                    Button("Change…") { Task { await choose() } }
+                        .disabled(choosing)
+                    Button("Use Default") { path = AppSettings.standard.outputFolderPath }
+                        .disabled(isDefault)
+                        .help(AppSettings.standard.outputFolderPath)
+                }
+                .fixedSize()
+                .settingsTrailingControl()
             }
-            if !Self.isReachable(folder) {
+            if !reachable {
                 StatusLabel(.warn, "Profiles can't be saved here: The folder is on a disconnected drive, belongs to another account, or is read-only. Choose another folder, or use the default.", diameter: 14)
                     .font(.caption)
             }
             Text("Each profile holds its device's private key and the key's password, so anyone with the file can join your network as that device. Profiles are saved readable only by you, and old ones go to the Trash when replaced. If \"Desktop & Documents Folders\" syncing is enabled in iCloud Drive's settings, profiles stored there are also uploaded to iCloud; select a folder elsewhere to keep them local.")
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if syncs {
+            if Self.syncsToICloud(existing) {
                 StatusLabel(.info, "This folder syncs with iCloud Drive.", diameter: 14)
                     .font(.caption)
-            }
-            HStack {
-                Button("Change…") { Task { await choose() } }
-                    .disabled(choosing)
-                Button("Use Default") { path = AppSettings.standard.outputFolderPath }
-                    .disabled(isDefault)
-                    .help(AppSettings.standard.outputFolderPath)
-                Spacer()
             }
         }
     }
@@ -188,15 +190,15 @@ private struct SaveFolderRow: View {
         return candidate
     }
 
-    /// True when profiles can be saved there: the folder, or the nearest enclosing folder that
-    /// exists (from which the rest is created), can be written to. A missing drive leaves
-    /// "/Volumes", and another Mac's home folder leaves "/Users", neither of which can.
-    private static func isReachable(_ url: URL) -> Bool {
-        FileManager.default.isWritableFile(atPath: nearestExisting(url).path)
+    /// True when profiles can be saved there, given the closest enclosing folder that exists (from
+    /// which the rest is created). A missing drive leaves "/Volumes", and another Mac's home
+    /// folder leaves "/Users", neither of which can be written to.
+    private static func isWritable(_ existing: URL) -> Bool {
+        FileManager.default.isWritableFile(atPath: existing.path)
     }
 
     /// True when macOS reports the folder (or the nearest enclosing one) as an iCloud Drive item.
-    private static func syncsToICloud(_ url: URL) -> Bool {
-        (try? nearestExisting(url).resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem ?? false
+    private static func syncsToICloud(_ existing: URL) -> Bool {
+        (try? existing.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem ?? false
     }
 }

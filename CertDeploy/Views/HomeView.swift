@@ -16,10 +16,10 @@ struct HomeView: View {
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
 
                 // The Settings tab's tables: a titled card of rows, each with its note under the label.
-                let done = store.checklist.filter(\.done).count
-                TableSection("Getting Started", detail: "\(done) of \(store.checklist.count) done") {
-                    ForEach(store.checklist) { item in
-                        HStack(spacing: 12) {
+                let checklist = store.checklist
+                TableSection("Getting Started", detail: "\(checklist.filter(\.done).count) of \(checklist.count) done") {
+                    ForEach(checklist) { item in
+                        HStack(spacing: SettingsMetrics.tableControlSpacing) {
                             Group {
                                 if item.done {
                                     StatusBadge(.pass, diameter: 18)
@@ -28,9 +28,9 @@ struct HomeView: View {
                                 }
                             }
                             .accessibilityLabel(item.done ? "Done" : "Not done")
-                            LabelWithNote(item.title, note: item.help)
-                            Spacer(minLength: 12)
-                            Button(item.done ? "Review" : "Do This") { nav.selection = item.destination }
+                            SettingsRowLabel(item.title, description: item.help)
+                            Spacer(minLength: SettingsMetrics.tableControlSpacing)
+                            Button(item.done ? "Review" : "Do This") { nav.selection = item.destination }.settingsTrailingControl()
                         }
                     }
                 }
@@ -93,11 +93,11 @@ private struct AttentionRow: View {
     let action: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: SettingsMetrics.tableControlSpacing) {
             StatusBadge(level, diameter: 18)
-            LabelWithNote(title, note: note)
-            Spacer(minLength: 12)
-            Button(button, action: action)
+            SettingsRowLabel(title, description: note)
+            Spacer(minLength: SettingsMetrics.tableControlSpacing)
+            Button(button, action: action).settingsTrailingControl()
         }
     }
 }

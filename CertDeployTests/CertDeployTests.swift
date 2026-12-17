@@ -186,7 +186,7 @@ final class CertDeployTests: XCTestCase {
 
     func testCAKeyMustMatchItsCertificate() throws {
         Keychain.service = "app.CertDeploy.tests"
-        defer { Keychain.delete(Keychain.Account.caPrivateKey); Keychain.service = "app.CertDeploy" }
+        defer { try? Keychain.delete(Keychain.Account.caPrivateKey); Keychain.service = "app.CertDeploy" }
         let key = try KeyTools.generate(.rsa2048)
         let ca = try X509Builder.issue(subject: .init(commonName: "CA"), publicKey: try KeyTools.publicKey(of: key),
                                        purpose: .certificateAuthority, validDays: 100, hash: .sha256, issuer: nil, issuerKey: key)

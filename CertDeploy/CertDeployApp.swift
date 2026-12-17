@@ -16,6 +16,7 @@ struct CertDeployApp: App {
             ContentView()
                 .environment(store)
                 .environment(nav)
+                .settingsTableStyle(.card)
                 // No frame here: the detail column carries the size (see ContentView), and
                 // MainWindowConfigurator pins the window to it. A background, so the
                 // zero-size probe never takes a click.
@@ -62,6 +63,7 @@ struct CertDeployApp: App {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     override init() {
         // Writing to a pipe whose reader (openssl) has exited must return an error, not terminate the app.
@@ -86,6 +88,8 @@ final class Navigation {
     var showAddDevice = false
     var showCheatSheet = false
     var openVerifyPicker = false
+    /// The Devices table's sorting, kept while other pages are shown. Empty: the order added.
+    var deviceSort: [KeyPathComparator<DeviceRow>] = []
     /// Whether the sidebar is shown, remembered across launches in UserDefaults.
     var sidebarVisible: Bool {
         didSet {

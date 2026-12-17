@@ -40,7 +40,10 @@ struct ActionResult: Identifiable {
 
 @MainActor @Observable
 final class AppStore {
-    var state = AppState()
+    var state = AppState() {
+        // Whatever changed, a profile's inputs may have.
+        didSet { outOfDateCache.removeAll(keepingCapacity: true) }
+    }
     var lastResult: ActionResult?
     var busy = false
 
@@ -72,15 +75,20 @@ final class AppStore {
         }
     }
 
-    func save() {
+    /// Writes the state to disk. False when that failed, which has then been reported: an action
+    /// must stop there, so its own success message doesn't replace the report.
+    @discardableResult
+    func save() -> Bool {
         do {
             try FileManager.default.createDirectory(at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             let enc = JSONEncoder()
             enc.outputFormatting = [.prettyPrinted, .sortedKeys]
             // The same owner-only, replace-in-one-step write as profiles and backups.
             try enc.encode(state).writePrivately(to: stateURL)
+            return true
         } catch {
             report(error, subject: .savedData, outcome: "Your changes couldn't be saved.")
+            return false
         }
     }
 
@@ -89,6 +97,10 @@ final class AppStore {
     // Views read these on every render, so parsing and the trust evaluation are cached by input.
     @ObservationIgnored private var parsedCertificates: [Data: CertificateInfo] = [:]
     @ObservationIgnored private var cachedServerChecks: (key: [AnyHashable], checks: [CertificateCheck])?
+    @ObservationIgnored private var cachedClientChecks: (key: [AnyHashable], checks: [CertificateCheck])?
+    /// profileOutOfDate's answers since the state last changed. Home and Devices ask for every
+    /// device on every render, and each answer encodes and hashes the profile's inputs.
+    @ObservationIgnored private var outOfDateCache: [DeviceRecord.ID: (record: DeviceRecord, outOfDate: Bool)] = [:]
 
     private func parsed(_ der: Data?) -> CertificateInfo? {
         guard let der else { return nil }
@@ -111,6 +123,18 @@ final class AppStore {
         if let cached = cachedServerChecks, cached.key == key { return cached.checks }
         let checks = CertificateChecker.checkServer(s, ca: caCertificate, trustedNames: names)
         cachedServerChecks = (key, checks)
+        return checks
+    }
+
+    /// The checks of the device's certificate, or nil when it has none that can be read. Only the
+    /// last device's are kept: the "Devices" tab shows one at a time.
+    func clientChecks(for device: DeviceRecord) -> [CertificateCheck]? {
+        guard let der = device.certificateDER else { return nil }
+        let key: [AnyHashable] = [der, state.caCertificateDER, device.name, Int(Date().timeIntervalSince1970 / 3600)]
+        if let cached = cachedClientChecks, cached.key == key { return cached.checks }
+        guard let cert = try? CertificateInfo(der: der) else { return nil }
+        let checks = CertificateChecker.checkClient(cert, ca: caCertificate, expectedName: device.name)
+        cachedClientChecks = (key, checks)
         return checks
     }
 
@@ -154,7 +178,11 @@ final class AppStore {
         busy = true; defer { busy = false }
         do {
             let ca = try await Task.detached { try PKI.validateCA(certPEM: certPEM, keyPEM: keyPEM, passphrase: passphrase) }.value
-            let replacingDifferentCA = state.caCertificateDER != nil && state.caCertificateDER != ca.certificate.der
+            let old = caCertificate
+            let changed = state.caCertificateDER != nil && state.caCertificateDER != ca.certificate.der
+            // A CA renewed with the same key and name still vouches for everything it signed.
+            let renewed = changed && old?.publicKeyBits == ca.certificate.publicKeyBits && old?.subjectRaw == ca.certificate.subjectRaw
+            let replacingDifferentCA = changed && !renewed
             let keyPEM = try KeyTools.privateKeyPEM(ca.key)
             try Keychain.update { secrets in
                 secrets[Keychain.Account.caPrivateKey] = Data(keyPEM.utf8)
@@ -166,7 +194,7 @@ final class AppStore {
             }
             state.caCertificateDER = ca.certificate.der
             if replacingDifferentCA { state.signingCertificateDER = nil }
-            save()
+            guard save() else { return }
             if replacingDifferentCA {
                 lastResult = ActionResult(subject: .certificates,
                     headline: "\"\(ca.certificate.subjectCommonName ?? "The new CA")\" is now your CA.",
@@ -182,7 +210,8 @@ final class AppStore {
                 headline: "\"\(ca.certificate.subjectCommonName ?? "Your CA")\" is now your CA.",
                 happened: "\"\(ca.certificate.subjectCommonName ?? "Your CA")\" is saved. Its private key is in your login keychain (item \"CertDeploy: secrets\", with the application's other secrets) — it was never written to disk as a file. The certificate is valid until \(ca.certificate.notAfter.formatted(date: .long, time: .omitted)).",
                 next: ["Delete the exported key file (and empty the Trash) — the application doesn't need it anymore.",
-                       "Next: Import the FreeRADIUS server certificate so the application can check it."])
+                       !renewed ? "Next: Import the FreeRADIUS server certificate so the application can check it."
+                                : "This is your previous CA, renewed, so the certificates it issued still work. Rebuild each device's profile (\"Devices\" tab) and install it again, so the device trusts the CA's new certificate."])
         } catch {
             report(error, subject: .certificates, outcome: "The CA wasn't imported.")
         }
@@ -195,7 +224,7 @@ final class AppStore {
             report(AppError.badCertificate, subject: .certificates, outcome: "The server certificate wasn't imported."); return
         }
         state.serverCertificateDER = der
-        save()
+        guard save() else { return }
         let fails = serverChecks.filter { $0.level == .fail }
         let warns = serverChecks.filter { $0.level == .warn }
         let flagged = (fails + warns).map { "\"\($0.title)\"" }
@@ -227,12 +256,15 @@ final class AppStore {
             }.value
             try Self.storeSigningIdentity(p12: issued.p12, password: issued.password)
             state.signingCertificateDER = issued.certificate.der
-            save()
+            guard save() else { return }
             lastResult = ActionResult(
                 subject: .certificates,
                 headline: "\"\(issued.certificate.subjectCommonName ?? "")\" will sign your profiles.",
                 happened: "Your CA issued \"\(issued.certificate.subjectCommonName ?? "")\" (code-signing usage, valid until \(issued.certificate.notAfter.formatted(date: .long, time: .omitted))). It's stored in your login keychain. Devices that already trust your CA show signed profiles as \"Verified\".",
-                next: endsWithCANote(issued.certificate.notAfter) + ["Next: Create a network preset on the \"Networks\" tab."])
+                next: endsWithCANote(issued.certificate.notAfter) + [
+                    state.presets.isEmpty ? "Next: Create a network preset on the \"Networks\" tab."
+                        : state.devices.isEmpty ? "Next: Add your first device (⌘N)."
+                        : "Profiles you've already installed keep working. Rebuild them on the \"Devices\" tab to sign them with this certificate."])
         } catch {
             report(error, subject: .certificates, outcome: "The signing certificate wasn't created.")
         }
@@ -254,7 +286,7 @@ final class AppStore {
             }
             try Self.storeSigningIdentity(p12: p12, password: password)
             state.signingCertificateDER = contents.certificate.der
-            save()
+            guard save() else { return }
             lastResult = ActionResult(subject: .certificates,
                                       headline: "\"\(contents.certificate.subjectCommonName ?? "")\" will sign your profiles.",
                                       happened: "The certificate and its password are stored in your login keychain.", next: [])
@@ -357,12 +389,13 @@ final class AppStore {
                 url = try await buildProfile(for: &record, identity: (p12, new.importP12Password))
             case .peap:
                 if new.peapPassword.isEmpty { throw AppError.rejected("PEAP needs a password. An empty password always fails on the server.") }
-                record.peapUserName = new.peapUserName.isEmpty ? name : new.peapUserName
+                let userName = new.peapUserName.trimmingCharacters(in: .whitespacesAndNewlines)
+                record.peapUserName = userName.isEmpty ? name : userName
                 try Keychain.set(new.peapPassword, account: Keychain.Account.peapPassword(record.id))
                 url = try await buildProfile(for: &record)
             }
             state.devices.append(record)
-            save()
+            guard save() else { return }
             lastResult = ActionResult(
                 subject: .device,
                 headline: "The profile \"\(url.deletingPathExtension().lastPathComponent)\" is ready to deploy.",
@@ -370,7 +403,7 @@ final class AppStore {
                 next: (mode == .appIssued ? endsWithCANote(record.certificateNotAfter) : []) + InstallGuide.steps(for: record.type),
                 fileURL: url)
         } catch {
-            cleanupSecrets(record.id)
+            try? removeSecrets(record.id)
             report(error, subject: .device, outcome: "\"\(name)\" wasn't added.")
         }
     }
@@ -396,7 +429,7 @@ final class AppStore {
             }
             // Written back by id, never by a position taken before an await.
             if let i = state.devices.firstIndex(where: { $0.id == record.id }) { state.devices[i] = record }
-            save()
+            guard save() else { return }
             lastResult = ActionResult(subject: .device,
                                       headline: "The profile \"\(url.deletingPathExtension().lastPathComponent)\" is ready to deploy.",
                                       happened: happenedText(record, url: url),
@@ -419,15 +452,32 @@ final class AppStore {
     }
 
     func deleteDevice(_ id: UUID) {
-        guard !busy else { return }
+        guard !busy, let device = state.devices.first(where: { $0.id == id }) else { return }
+        // A keychain that can't be changed (locked, or its item damaged) doesn't stop the
+        // deletion: what's left there is reported below.
+        let secretsLeft = (try? removeSecrets(id)) == nil
         // The profile holds the device's private key and its password: don't leave it behind.
-        if let path = state.devices.first(where: { $0.id == id })?.profilePath {
+        var left: [URL] = []
+        if let path = device.profilePath {
             let profile = URL(fileURLWithPath: path)
-            trash([profile, Self.p12Copy(of: profile)])
+            left = trash([profile, Self.p12Copy(of: profile)])
         }
-        cleanupSecrets(id)
         state.devices.removeAll { $0.id == id }
-        save()
+        guard save() else { return }
+        guard left.isEmpty, !secretsLeft else {
+            var happened: [String] = [], next: [String] = []
+            if !left.isEmpty {
+                happened.append("These couldn't be moved to the Trash: \(left.map { "\"\($0.path)\"" }.joined(separator: ", ")). Anyone with them can join your network as that device.")
+                next.append("Delete \(left.count == 1 ? "the file" : "the files") in Finder.")
+            }
+            if secretsLeft {
+                happened.append("Its \(device.mode == .peap ? "PEAP password" : "certificate and password") couldn't be removed from your login keychain, where they stay in the item \"CertDeploy: \(Keychain.vaultAccount)\".")
+                next.append("Nothing else needs them. They're removed the next time you restore a backup.")
+            }
+            lastResult = ActionResult(subject: .device, headline: "\"\(device.name)\" was deleted, but not everything it left behind.",
+                                      happened: happened.joined(separator: " "), next: next, hasWarnings: true)
+            return
+        }
     }
 
     func p12Password(for id: UUID) -> String? { try? Keychain.string(Keychain.Account.deviceP12Password(id)) }
@@ -464,12 +514,16 @@ final class AppStore {
     /// key, so superseded or deleted devices' files shouldn't linger.
     /// Only profiles and .p12 copies: the paths come from the data file (or a restored backup),
     /// so a damaged or edited one can't send anything else to the Trash.
-    private func trash(_ files: [URL]) {
+    /// Returns the files that are still there because the Trash wouldn't take them.
+    @discardableResult
+    private func trash(_ files: [URL]) -> [URL] {
+        var left: [URL] = []
         for file in files where ["mobileconfig", "p12"].contains(file.pathExtension.lowercased())
                                 && FileManager.default.fileExists(atPath: file.path) {
             // nil: the item's new place in the Trash isn't needed, so no pointer is written to.
-            try? unsafe FileManager.default.trashItem(at: file, resultingItemURL: nil)
+            do { try unsafe FileManager.default.trashItem(at: file, resultingItemURL: nil) } catch { left.append(file) }
         }
+        return left
     }
 
     // MARK: Profile freshness
@@ -502,11 +556,14 @@ final class AppStore {
     /// True when the device's profile was built from different settings than today's.
     func profileOutOfDate(_ record: DeviceRecord) -> Bool {
         guard let built = record.profileFingerprint else { return false } // built before this was tracked
-        return built != profileFingerprint(for: record)
+        if let hit = outOfDateCache[record.id], hit.record == record { return hit.outOfDate }
+        let outOfDate = built != profileFingerprint(for: record)
+        outOfDateCache[record.id] = (record, outOfDate)
+        return outOfDate
     }
 
-    private func cleanupSecrets(_ id: UUID) {
-        Keychain.delete(Keychain.Account.deviceP12(id), Keychain.Account.deviceP12Password(id), Keychain.Account.peapPassword(id))
+    private func removeSecrets(_ id: UUID) throws {
+        try Keychain.delete(Keychain.Account.deviceP12(id), Keychain.Account.deviceP12Password(id), Keychain.Account.peapPassword(id))
     }
 
     private func happenedText(_ r: DeviceRecord, url: URL) -> String {
@@ -672,6 +729,16 @@ final class AppStore {
             let payload = Backup.Payload(state: state, secrets: secrets)
             let data = try await Task.detached { try Backup.encrypt(payload, passphrase: passphrase) }.value
             try data.writePrivately(to: url)
+            let missing = Backup.missingSecrets(in: payload)
+            guard missing.isEmpty else {
+                lastResult = ActionResult(subject: .backup,
+                    headline: "Your backup \"\(url.lastPathComponent)\" is saved, but it's incomplete.",
+                    happened: "These are missing from your keychain, so they aren't in the backup either: \(missing.joined(separator: ", ")). Everything else is, encrypted with your passphrase (AES-256).",
+                    next: ["Put back what's missing: Import the CA again or renew the signing certificate on the \"Certificates\" tab, or renew the device (delete it and add it again if it uses PEAP or a pfSense .p12).",
+                           "Then export a new backup. Keep your earlier backups until you have."],
+                    hasWarnings: true, fileURL: url)
+                return
+            }
             lastResult = ActionResult(subject: .backup,
                 headline: "Your backup \"\(url.lastPathComponent)\" is saved.",
                 happened: "Everything — settings, network presets, \(Self.count(state.devices.count, "device")), your CA key, and every certificate — is in \"\(url.lastPathComponent)\", encrypted with your passphrase (AES-256).",
@@ -695,7 +762,7 @@ final class AppStore {
             // two setups (an old CA key, say) behind, and if the write fails nothing has changed.
             try Keychain.update { $0 = payload.secrets }
             state = payload.state
-            save()
+            guard save() else { return }
             lastResult = ActionResult(subject: .backup,
                 headline: "Your setup is restored from the backup.",
                 happened: "Restored the backup from \(payload.createdAt.formatted(date: .long, time: .shortened)): \(Self.count(state.devices.count, "device")), \(Self.count(state.presets.count, "network preset")), and \(Self.count(payload.secrets.count, "secret")) (keys, certificates, and passwords).",

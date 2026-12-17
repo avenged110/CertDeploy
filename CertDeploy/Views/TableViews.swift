@@ -1,47 +1,36 @@
 // MARK: - TableViews.swift
 // Copyright © 2026 avenged110.
 // SPDX-License-Identifier: GPL-3.0-only
-// Grouped tables and settings rows, following CalShare's SharedViews; the stepper follows
-// Film Tracker's StandardStepper.
+// What the app adds to SettingsKit's settings-style tables; the stepper follows Film Tracker's
+// StandardStepper.
 
 import AppKit
 import SwiftUI
 
 // MARK: - Tables and cards
 
-/// A grouped table: rows on the card fill, divided by separators, like a grouped Form section
-/// but without a scroll view of its own.
-struct GroupedTable<Content: View>: View {
-    let content: Content
-    static var edgePadding: CGFloat { 9 }
-
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Group(subviews: content) { rows in
-                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                    if index > 0 { Divider().padding(.horizontal, 12) }
-                    row
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, Self.edgePadding)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-        }
-        .fieldEdgeChrome(.card)
-    }
+extension FieldEdgeStyle {
+    /// CalShare's card: the standard field edge, rounder.
+    static let card = FieldEdgeStyle(cornerRadius: 12)
 }
 
-/// A titled table with an optional footer, and an optional caption trailing the title (such as
-/// a count).
+extension SettingsTableStyle {
+    /// SettingsKit's tables in the app's card chrome. Set on the window's content, and again in
+    /// each scrolled page, which doesn't inherit it (see ModelEnvironment).
+    static let card = SettingsTableStyle(cornerRadius: FieldEdgeStyle.card.cornerRadius,
+                                         chrome: { AnyView($0.fieldEdgeChrome(.card)) })
+}
+
+/// A SettingsSection with a caption trailing its title (such as a count).
 struct TableSection<Content: View>: View {
+    @Environment(\.settingsTableStyle) private var style
     let title: String
     var detail: String?
     var footer: String?
     let content: Content
 
-    init(_ title: String, detail: String? = nil, footer: String? = nil, @ViewBuilder content: () -> Content) {
+    init(_ title: String, detail: String? = nil, footer: String? = nil,
+         @ViewBuilder content: () -> Content) {
         self.title = title
         self.detail = detail
         self.footer = footer
@@ -49,15 +38,39 @@ struct TableSection<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: style.titleSpacing) {
             HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.headline)
+                Text(title).font(style.titleFont)
                 Spacer()
-                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                if let detail { Text(detail).font(style.footerFont).foregroundStyle(.secondary) }
             }
-            .padding(.trailing, 4)
-            GroupedTable { content }
-            if let footer { TableFooter(footer) }
+            .padding(.horizontal, style.rowHorizontalPadding)
+            SettingsTable { content }
+            if let footer { SettingsSectionFooter(footer) }
+        }
+    }
+}
+
+/// A SettingsRow with a help button beside its label.
+struct HelpRow<Control: View>: View {
+    let title: String
+    var description: String?
+    let help: HelpText
+    let control: Control
+
+    init(_ title: String, description: String? = nil, help: HelpText, @ViewBuilder control: () -> Control) {
+        self.title = title
+        self.description = description
+        self.help = help
+        self.control = control()
+    }
+
+    var body: some View {
+        HStack(alignment: description == nil ? .firstTextBaseline : .center, spacing: SettingsMetrics.tableControlSpacing) {
+            SettingsRowLabel(title, description: description)
+            HelpButton(help)
+            Spacer(minLength: SettingsMetrics.tableControlSpacing)
+            control.settingsTrailingControl()
         }
     }
 }
@@ -82,90 +95,6 @@ struct TableTextField: View {
             // The field sits at the row's trailing edge, so its text does too.
             .multilineTextAlignment(.trailing)
             .frame(width: width)
-    }
-}
-
-/// A labeled row: the label (with its help button) leading, the control trailing. A note sits
-/// under the label; the control then centers on label and note together.
-struct TableRow<Control: View>: View {
-    let label: String
-    var note: String?
-    var help: HelpText?
-    let control: Control
-
-    init(_ label: String, note: String? = nil, help: HelpText? = nil, @ViewBuilder control: () -> Control) {
-        self.label = label
-        self.note = note
-        self.help = help
-        self.control = control()
-    }
-
-    var body: some View {
-        HStack(alignment: note == nil ? .firstTextBaseline : .center, spacing: 12) {
-            LabelWithNote(label, note: note)
-            if let help { HelpButton(help) }
-            Spacer(minLength: 12)
-            control
-        }
-    }
-}
-
-struct TableToggle: View {
-    let title: String
-    var note: String?
-    var help: HelpText?
-    @Binding var isOn: Bool
-
-    init(_ title: String, note: String? = nil, help: HelpText? = nil, isOn: Binding<Bool>) {
-        self.title = title
-        self.note = note
-        self.help = help
-        self._isOn = isOn
-    }
-
-    var body: some View {
-        TableRow(title, note: note, help: help) {
-            Toggle(title, isOn: $isOn).labelsHidden()
-        }
-    }
-}
-
-let disabledControlTextColor = Color(nsColor: .disabledControlTextColor)
-
-struct LabelWithNote: View {
-    @Environment(\.isEnabled) private var isEnabled
-    let title: String
-    let note: String?
-
-    init(_ title: String, note: String?) {
-        self.title = title
-        self.note = note
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .foregroundStyle(isEnabled ? AnyShapeStyle(.primary) : AnyShapeStyle(disabledControlTextColor))
-            if let note {
-                Text(note)
-                    .font(.caption)
-                    .foregroundStyle(isEnabled ? AnyShapeStyle(.secondary) : AnyShapeStyle(.quaternary))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-}
-
-struct TableFooter: View {
-    let text: String
-
-    init(_ text: String) { self.text = text }
-
-    var body: some View {
-        Text(text)
-            .font(.caption).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 4)
     }
 }
 
@@ -246,9 +175,4 @@ struct StandardStepper: View {
             text
         }
     }
-}
-
-extension FieldEdgeStyle {
-    /// CalShare's card: the standard field edge, rounder.
-    static let card = FieldEdgeStyle(cornerRadius: 12)
 }

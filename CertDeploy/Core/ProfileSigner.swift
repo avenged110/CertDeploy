@@ -97,9 +97,11 @@ nonisolated enum ProfileInspector {
                 if unsafe CMSDecoderCopySignerStatus(decoder, 0, policy, false, &signerStatus, &trustRef, &verifyResult) != errSecSuccess {
                     signerStatus = .unsigned; trustRef = nil
                 }
+                var signer: CertificateInfo?
                 var signerCertRef: SecCertificate?
                 _ = unsafe CMSDecoderCopySignerCert(decoder, 0, &signerCertRef)
                 if let c = signerCertRef, let info = try? CertificateInfo(der: SecCertificateCopyData(c) as Data) {
+                    signer = info
                     result.signerCommonName = info.subjectCommonName
                     if info.notAfter < Date() { result.notes.append("The signing certificate has expired. Devices show expired-signature profiles as \"Not Verified\".") }
                 }
@@ -116,8 +118,17 @@ nonisolated enum ProfileInspector {
                         if SecTrustEvaluateWithError(trust, nil) {
                             result.signature = .validTrusted
                         } else {
+                            // Your CA's certificates fail too when one of them is outside its dates.
+                            // verifyChain checks them within the dates they share, so it says
+                            // whether your CA issued the signer at all.
+                            let ca = anchor.flatMap { try? CertificateInfo(der: SecCertificateCopyData($0) as Data) }
+                            let fromCA = if let signer, let ca { PKI.verifyChain(signer, ca: ca).0 } else { false }
+                            let signerDated = signer?.isCurrent() ?? true
                             result.signature = .validUntrusted(anchor == nil
                                 ? "The signature is intact, but this Mac doesn't trust the certificate that made it."
+                                : fromCA ? (signerDated
+                                    ? "The signature is intact and was made by a certificate from your CA, but your CA's own certificate is outside its valid dates."
+                                    : "The signature is intact and was made by a certificate from your CA, but one that's outside its valid dates.")
                                 : "The signature is intact, but it wasn't made by a certificate from your CA.")
                         }
                     } else {

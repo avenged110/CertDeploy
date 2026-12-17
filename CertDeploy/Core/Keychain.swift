@@ -105,19 +105,21 @@ nonisolated enum Keychain {
 
     // MARK: Changing
 
-    /// Changes any number of secrets with one read and one write. Nothing is written if `change` throws.
+    /// Changes any number of secrets with one read and one write. Nothing is written if `change`
+    /// throws or changes nothing.
     static func update<T>(_ change: (inout [String: Data]) throws -> T) throws -> T {
         try writeLock.withLock { _ in
-            var vault = try all()
+            let current = try all()
+            var vault = current
             let result = try change(&vault)
-            try write(vault)
+            if vault != current { try write(vault) }
             return result
         }
     }
 
     static func set(_ data: Data, account: String) throws { try update { $0[account] = data } }
     static func set(_ string: String, account: String) throws { try set(Data(string.utf8), account: account) }
-    static func delete(_ accounts: String...) { _ = try? update { v in accounts.forEach { v[$0] = nil } } }
+    static func delete(_ accounts: String...) throws { try update { v in accounts.forEach { v[$0] = nil } } }
 
     private static func write(_ vault: [String: Data]) throws {
         let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: vaultAccount]

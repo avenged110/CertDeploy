@@ -149,6 +149,8 @@ nonisolated enum X509Builder {
             var rdns: [[UInt8]] = []
             func add(_ oid: String, _ value: String?, ia5: Bool = false) {
                 guard let value, !value.isEmpty else { return }
+                // IA5 is ASCII only; an address with other letters goes in as UTF-8.
+                let ia5 = ia5 && value.utf8.allSatisfy { $0 < 0x80 }
                 rdns.append(DER.set([DER.sequence([DER.oid(oid), ia5 ? DER.ia5String(value) : DER.utf8String(value)])]))
             }
             add(OID.organization, organization)

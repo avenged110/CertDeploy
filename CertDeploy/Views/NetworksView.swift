@@ -60,7 +60,6 @@ struct NetworksView: View {
         if let server = store.serverCertificate { p.trustedServerNames = server.serverNames }
         store.state.presets.append(p)
         selection = p.id
-        store.save()
         store.lastResult = ActionResult(subject: .networkPreset, headline: "\"\(p.name)\" is ready for your network's details.", happened: "A preset named \"\(p.name)\" was added with safe defaults: WPA2 Enterprise, EAP-TLS, and a minimum of TLS 1.3\(p.trustedServerNames.isEmpty ? "" : ", trusting \(p.trustedServerNames.joined(separator: ", "))").",
                                         next: ["Type your Wi-Fi network name (SSID) exactly as it appears on your devices.",
                                                "Check that \"Trusted server names\" matches a name in the RADIUS server certificate.",
@@ -70,7 +69,7 @@ struct NetworksView: View {
     private func removeSelected() {
         guard let id = selection else { return }
         if store.state.devices.contains(where: { $0.presetID == id }) {
-            store.report(AppError.rejected("Devices still use this preset. Delete or move those devices first."), subject: .networkPreset, outcome: "The preset wasn't removed.")
+            store.report(AppError.rejected("Devices still use this preset. Delete those devices first."), subject: .networkPreset, outcome: "The preset wasn't removed.")
             return
         }
         confirmDelete = store.state.presets.first { $0.id == id }
@@ -93,38 +92,38 @@ struct PresetEditor: View {
     var body: some View {
         PageScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                TableSection("Network") {
-                    TableRow("CertDeploy label") {
+                SettingsSection("Network") {
+                    SettingsRow("CertDeploy label") {
                         TableTextField($preset.name, placeholder: "Home Wi-Fi", width: Self.fieldWidth)
                     }
-                    TableRow("Network name (SSID)", note: "Accuracy matters.") {
+                    SettingsRow("Network name (SSID)", description: "Accuracy matters.") {
                         TableTextField($preset.ssid, placeholder: "Required", width: Self.fieldWidth)
                     }
                     if preset.ssid != preset.ssid.trimmingCharacters(in: .whitespaces) {
                         StatusLabel(.warn, "The name starts or ends with a space. Devices only join if the broadcast name has it too.", diameter: 14)
                             .font(.caption)
                     }
-                    TableToggle("Hidden network", isOn: $preset.hidden)
-                    TableToggle("Join automatically", isOn: $preset.autoJoin)
-                    TableRow("Security") {
+                    SettingsDescribedToggle("Hidden network", isOn: $preset.hidden)
+                    SettingsDescribedToggle("Join automatically", isOn: $preset.autoJoin)
+                    SettingsRow("Security") {
                         Picker("Security", selection: $preset.security) { ForEach(WiFiSecurity.allCases) { Text($0.label).tag($0) } }
                             .labelsHidden().fixedSize()
                     }
-                    TableToggle("Turn off private Wi-Fi address",
-                                note: "Force the device to use its real hardware MAC address on this network. Requires iOS 14 or later, macOS 15 or later, and does not support Apple TV.",
+                    SettingsDescribedToggle("Turn off private Wi-Fi address",
+                                description: "Force the device to use its real hardware MAC address on this network. Requires iOS 14 or later, macOS 15 or later, and does not support Apple TV.",
                                 isOn: $preset.disableMACRandomization)
                 }
 
-                TableSection("Authentication Method") {
-                    TableRow("EAP Type", note: inUse
+                SettingsSection("Authentication Method") {
+                    SettingsRow("EAP Type", description: inUse
                              ? "Create a new preset to choose another method."
                              : "Use PEAP only for devices not yet transitioned to EAP-TLS.") {
                         Picker("EAP Type", selection: $preset.mode) { ForEach(EAPMode.allCases) { Text($0.label).tag($0) } }
                             .labelsHidden().fixedSize()
                             .disabled(inUse)
                     }
-                    TableRow("Trusted server names",
-                             note: "A RADIUS server whose certificate does not contain any of these names is refused.",
+                    HelpRow("Trusted server names",
+                             description: "A RADIUS server whose certificate does not contain any of these names is refused.",
                              help: HelpText(what: "This is what stops look-alike networks. The names are only compared with the certificate, never looked up in DNS, so they need no host override. Separate individual names with commas; wildcards like *.lan.home.arpa are allowed.",
                                             defaultValue: "The names in the server certificate you imported, if any.",
                                             whenToChange: "When FreeRADIUS starts using a certificate that includes different names.")) {
@@ -135,18 +134,18 @@ struct PresetEditor: View {
                             }
                     }
                     if preset.mode == .tls {
-                        TableRow("EAP identity", note: "The username sent before the certificate exchange; {device} becomes the device name. Use {device} if FreeRADIUS checks the client certificate CN, or leave it empty to let the device choose.") {
+                        SettingsRow("EAP identity", description: "The username sent before the certificate exchange; {device} becomes the device name. Use {device} if FreeRADIUS checks the client certificate CN, or leave it empty to let the device choose.") {
                             TableTextField($preset.eapIdentity, placeholder: "{device}", width: Self.fieldWidth)
                         }
                     } else {
-                        TableRow("Outer identity", note: "An anonymous name, such as \"anonymous\", sent in the clear before the encrypted tunnel is established. When it's empty, the real username is sent in clear text.") {
+                        SettingsRow("Outer identity", description: "An anonymous name, such as \"anonymous\", sent in the clear before the encrypted tunnel is established. When it's empty, the real username is sent in clear text.") {
                             TableTextField($preset.peapOuterIdentity, placeholder: "None", width: Self.fieldWidth)
                         }
                     }
                 }
 
-                TableSection("Encryption") {
-                    TableRow("Minimum TLS version", note: "Devices always use TLS 1.3 if the RADIUS server accepts it. See the guide for more information.") {
+                SettingsSection("Encryption") {
+                    SettingsRow("Minimum TLS version", description: "Devices always use TLS 1.3 if the RADIUS server accepts it. See the guide for more information.") {
                         Picker("Minimum version", selection: $preset.tlsMinimum) { ForEach(TLSVersion.allCases) { Text($0.label).tag($0) } }
                             .labelsHidden().fixedSize()
                     }

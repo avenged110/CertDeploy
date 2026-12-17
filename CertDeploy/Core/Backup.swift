@@ -58,14 +58,17 @@ nonisolated enum Backup {
         let rb = b[(magic.count + 16)..<(magic.count + 20)]
         let r = rb.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
         guard acceptedRounds.contains(r) else { throw AppError.rejected("That backup file is damaged.") }
+        let plain: Data
         do {
             let header = Data(b[0..<(magic.count + 20)])
             let box = try AES.GCM.SealedBox(combined: Data(b[(magic.count + 20)...]))
-            let plain = try AES.GCM.open(box, using: try deriveKey(passphrase, salt: salt, rounds: r), authenticating: header)
-            let dec = JSONDecoder()
-            return try dec.decode(Payload.self, from: plain)
+            plain = try AES.GCM.open(box, using: try deriveKey(passphrase, salt: salt, rounds: r), authenticating: header)
         } catch {
             throw AppError.rejected("Wrong passphrase, or the backup file is damaged.")
+        }
+        // It opened, so the passphrase is right and the file is intact: only its contents can be unfamiliar.
+        do { return try JSONDecoder().decode(Payload.self, from: plain) } catch {
+            throw AppError.rejected("The passphrase is right, but this version of the application can't read the backup. Restore it with the version that made it, or a newer one.")
         }
     }
 
@@ -82,5 +85,23 @@ nonisolated enum Backup {
             a += [Keychain.Account.deviceP12(d.id), Keychain.Account.deviceP12Password(d.id), Keychain.Account.peapPassword(d.id)]
         }
         return a
+    }
+
+    /// What this payload's state needs but its secrets lack, in words: a backup without them
+    /// couldn't issue certificates or rebuild profiles once restored.
+    static func missingSecrets(in payload: Payload) -> [String] {
+        func lacks(_ accounts: String...) -> Bool { accounts.contains { payload.secrets[$0] == nil } }
+        var out: [String] = []
+        if payload.state.caCertificateDER != nil, lacks(Keychain.Account.caPrivateKey) { out.append("the CA's private key") }
+        if payload.state.signingCertificateDER != nil, lacks(Keychain.Account.signingP12, Keychain.Account.signingP12Password) {
+            out.append("the profile-signing certificate")
+        }
+        for d in payload.state.devices {
+            if d.mode == .peap ? lacks(Keychain.Account.peapPassword(d.id))
+                : lacks(Keychain.Account.deviceP12(d.id), Keychain.Account.deviceP12Password(d.id)) {
+                out.append(d.mode == .peap ? "the PEAP password of \"\(d.name)\"" : "the certificate of \"\(d.name)\"")
+            }
+        }
+        return out
     }
 }
